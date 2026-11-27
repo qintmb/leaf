@@ -540,6 +540,7 @@ enum Asking: Equatable {
 /// can't send anything to the agent by itself: only Enter in this field does.
 final class Composer: NSView {
     let chips = NSStackView()
+    let agentPicker = NSPopUpButton()
     let field = NSTextField()
     let send: ToolButton
     let note = NSTextField(labelWithString: "")
@@ -560,6 +561,11 @@ final class Composer: NSView {
         chips.spacing = 6
         chips.alignment = .centerY
         addSubview(chips)
+        agentPicker.isBordered = false
+        agentPicker.font = .systemFont(ofSize: 11, weight: .medium)
+        agentPicker.controlSize = .small
+        agentPicker.isHidden = true
+        addSubview(agentPicker)
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -593,7 +599,8 @@ final class Composer: NSView {
     override func layout() {
         super.layout()
         let width = bounds.width
-        chips.frame = NSRect(x: 12, y: 10, width: width - 24, height: 24)
+        agentPicker.frame = NSRect(x: width - 132, y: 10, width: 120, height: 24)
+        chips.frame = NSRect(x: 12, y: 10, width: width - 154, height: 24)
         field.frame = NSRect(x: 14, y: 10 + 24 + 8 + 4, width: width - 14 - 44, height: 18)
         send.frame = NSRect(x: width - 40, y: 10 + 24 + 8 - 1, width: 30, height: 28)
         note.frame = NSRect(x: 14, y: 10 + 24 + 8 + 26 + 2, width: width - 28, height: 16)
@@ -703,6 +710,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         let name = ProcessInfo.processInfo.environment["LEAF_AGENT"] ?? ""
         return name.isEmpty ? "your agent" : name
     }()
+    var agentPane: String?
 
     static let barHeight: CGFloat = 40
     /// How close to the top, in points, the pointer has to be before a hidden bar returns.
@@ -725,6 +733,8 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         close = ToolButton(symbol: "xmark", label: "Close Pane (⌘W)", target: nil, action: #selector(Browser.closePane))
         super.init()
         for button in [back, forward, reload, point, close, composer.send] { button.target = self }
+        composer.agentPicker.target = self
+        composer.agentPicker.action = #selector(agentChanged)
         // React Grab runs in the page's own world, where it can read React's
         // component tree; its messages only ever add picks to the composer.
         web.configuration.userContentController.add(self, name: "leaf")
@@ -1663,7 +1673,15 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     /// Asks leaf which agent a question would go to now; `replied` names it.
     func askWhichAgent() {
-        _ = tellLeaf(["agent": [String: Any]()])
+        _ = tellLeaf(["agents": [String: Any]()])
+    }
+
+    @objc func agentChanged() {
+        guard let item = composer.agentPicker.selectedItem,
+              let pane = item.representedObject as? String else { return }
+        agentPane = pane
+        agentName = item.title.components(separatedBy: " • ").first ?? item.title
+        nameAgent()
     }
 
     @objc func togglePoint() {
@@ -1799,7 +1817,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             "title": String(pickedPage.title.prefix(300)),
             "elements": picks.map(\.element),
         ]
-        guard tellLeaf(["ask": ask]) else {
+        var request = ask
+        if let agentPane { request["pane"] = agentPane }
+        guard tellLeaf(["ask": request]) else {
             showComposer(note: "leaf stopped listening, so nothing was sent. Close this pane and open the browser again.",
                          failed: true)
             return
@@ -1816,6 +1836,25 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             let name = agent["name"] as? String ?? ""
             agentName = name.isEmpty ? "your agent" : name
             nameAgent()
+            return
+        }
+        if let agents = object["agents"] as? [[String: Any]] {
+            composer.agentPicker.removeAllItems()
+            agentPane = nil
+            for agent in agents {
+                guard let command = agent["command"] as? String,
+                      let pane = agent["pane"] as? String else { continue }
+                composer.agentPicker.addItem(withTitle: "\(command) • \(String(pane.suffix(8)))")
+                composer.agentPicker.lastItem?.representedObject = pane
+                if agent["focused"] as? Bool == true {
+                    composer.agentPicker.select(composer.agentPicker.lastItem)
+                }
+            }
+            if composer.agentPicker.numberOfItems > 0 && composer.agentPicker.indexOfSelectedItem < 0 {
+                composer.agentPicker.selectItem(at: 0)
+            }
+            composer.agentPicker.isHidden = composer.agentPicker.numberOfItems < 2
+            if composer.agentPicker.numberOfItems > 0 { agentChanged() }
             return
         }
         guard asking == .sending else { return }

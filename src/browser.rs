@@ -39,6 +39,8 @@ pub struct Ask {
     /// React Grab's context for each element: its HTML and, on React
     /// development builds, the component stack with source locations.
     pub elements: Vec<String>,
+    #[serde(default)]
+    pub pane: Option<String>,
 }
 
 /// A line the helper writes.
@@ -48,6 +50,7 @@ enum Request {
     Ask(Ask),
     /// Which agent a question would go to now, to name it in the composer.
     Agent {},
+    Agents {},
 }
 
 /// A line written back to the helper.
@@ -65,6 +68,9 @@ enum Reply {
     /// `None`: no agent is picked and none is open in a pane.
     Agent {
         name: Option<String>,
+    },
+    Agents {
+        agents: Vec<crate::agent::AgentOption>,
     },
 }
 
@@ -167,6 +173,11 @@ fn answer(line: &str) -> Reply {
                 name: crate::agent::current(),
             };
         }
+        Ok(Request::Agents {}) => {
+            return Reply::Agents {
+                agents: crate::agent::rex_agents().unwrap_or_default(),
+            };
+        }
         Err(error) => {
             return Reply::Failed {
                 message: format!(
@@ -177,7 +188,11 @@ fn answer(line: &str) -> Reply {
         }
     };
     let prompt = ask.prompt();
-    match crate::agent::deliver(&prompt) {
+    let delivered = match ask.pane.as_deref() {
+        Some(pane) => crate::agent::deliver_to(pane, &prompt),
+        None => crate::agent::deliver(&prompt),
+    };
+    match delivered {
         Ok(agent) => Reply::Sent {
             agent: agent.command,
         },
@@ -514,6 +529,7 @@ mod tests {
             url: "http://localhost:3000/login".into(),
             title: "Sign in".into(),
             elements: elements.iter().map(|e| (*e).to_owned()).collect(),
+            pane: None,
         }
     }
 

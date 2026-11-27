@@ -160,6 +160,13 @@ pub struct Agent {
     pub command: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AgentOption {
+    pub pane: String,
+    pub command: String,
+    pub focused: bool,
+}
+
 impl Agent {
     pub fn describe(&self) -> String {
         format!("{} in {}", self.command, self.pane)
@@ -673,6 +680,55 @@ struct Candidate {
     command: String,
 }
 
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn candidates_are_scoped_to_leaf_window() {
+        let candidates = vec![
+            Candidate {
+                id: "claude".into(),
+                window: "window:a".into(),
+                command: "claude".into(),
+            },
+            Candidate {
+                id: "codex".into(),
+                window: "window:b".into(),
+                command: "codex".into(),
+            },
+        ];
+
+        let same = candidates_in_window(&candidates, "window:a");
+
+        assert_eq!(
+            same.iter()
+                .map(|candidate| candidate.id.as_str())
+                .collect::<Vec<_>>(),
+            ["claude"]
+        );
+    }
+
+    #[test]
+    fn rex_process_falls_back_to_descendant_processes() {
+        let process = r#"{"foreground":{"pid":10,"path":"/usr/bin/login"}}"#;
+        let ps = "10 1 S /usr/bin/login\n20 10 S+ /bin/zsh\n30 20 S+ /opt/homebrew/bin/codex\n";
+
+        assert_eq!(
+            agent_from_process_sources(process, ps).as_deref(),
+            Some("codex")
+        );
+    }
+}
+
+#[cfg(test)]
+fn candidates_in_window<'a>(candidates: &'a [Candidate], window: &str) -> Vec<&'a Candidate> {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.window == window)
+        .collect()
+}
+
 /// Prefers the focused agent, then one in the same window as the document.
 /// With `picked`, only panes running that agent count.
 fn best_candidate<'a>(
@@ -726,6 +782,80 @@ fn agent_in_proc(proc: &serde_json::Value) -> Option<String> {
             && let Some(name) = agent_name(word)
         {
             return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+fn process_pid(text: &str) -> Option<u32> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    ["foreground", "child"]
+        .iter()
+        .find_map(|key| value[key].get("pid").and_then(|pid| pid.as_u64()))
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
+fn agent_from_process_sources(process: &str, ps: &str) -> Option<String> {
+    agent_in_process_json(process)
+        .or_else(|| process_pid(process).and_then(|pid| agent_from_ps_tree(pid, ps)))
+}
+
+fn agent_from_ps_args(args: &str) -> Option<String> {
+    let mut words = args.split_whitespace();
+    let exe = words.next()?;
+    if let Some(name) = agent_name(exe) {
+        return Some(name.to_owned());
+    }
+    let interpreter = Path::new(exe)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name,
+                "node" | "bun" | "deno" | "python" | "python3" | "sh" | "bash" | "zsh"
+            )
+        });
+    interpreter
+        .then(|| words.take(3).find_map(agent_name).map(str::to_owned))
+        .flatten()
+}
+
+fn agent_from_ps_tree(root: u32, processes: &str) -> Option<String> {
+    let entries: Vec<(u32, u32, bool, &str)> = processes
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let ppid = parts.next()?.parse().ok()?;
+            let state = parts.next()?;
+            let args = line.trim_start();
+            let args = args[args.find(char::is_whitespace)?..].trim_start();
+            let args = args[args.find(char::is_whitespace)?..].trim_start();
+            let args = args[args.find(char::is_whitespace)?..].trim_start();
+            Some((
+                pid,
+                ppid,
+                state.contains('+') && !state.starts_with('T'),
+                args,
+            ))
+        })
+        .collect();
+    let mut queue = vec![root];
+    let mut visited = 0;
+    while let Some(pid) = queue.pop() {
+        visited += 1;
+        if visited > 4096 {
+            break;
+        }
+        for (child, parent, foreground, args) in &entries {
+            if *child == pid && *foreground {
+                if let Some(agent) = agent_from_ps_args(args) {
+                    return Some(agent);
+                }
+            }
+            if *parent == pid && *child != pid {
+                queue.insert(0, *child);
+            }
         }
     }
     None
@@ -786,7 +916,10 @@ fn find_rex(session: &str, picked: Option<&str>) -> Result<Agent, AgentFailed> {
         .unwrap_or_default();
     let mut candidates = Vec::new();
     for block in &blocks {
-        if block.id == own || block.creator != "com.superlogical.terminal" {
+        if block.id == own
+            || block.creator != "com.superlogical.terminal"
+            || (!own_window.is_empty() && block.window != own_window)
+        {
             continue;
         }
         let Some(command) = agent_from_rex_process(session, &block.id) else {
@@ -864,7 +997,62 @@ fn agent_from_rex_process(session: &str, block: &str) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    agent_in_process_json(&String::from_utf8_lossy(&output.stdout))
+    let process = String::from_utf8_lossy(&output.stdout);
+    let ps = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,stat=,args="])
+        .output()
+        .ok()?;
+    agent_from_process_sources(&process, &String::from_utf8_lossy(&ps.stdout))
+}
+
+pub fn rex_agents() -> Result<Vec<AgentOption>, AgentFailed> {
+    let session = rex_session().ok_or(AgentFailed::NoTmux)?;
+    let listed = rex_cmd(
+        &[
+            "block".into(),
+            "ls".into(),
+            "-s".into(),
+            session.clone(),
+            "--json".into(),
+            "--short=false".into(),
+        ],
+        None,
+    )
+    .map_err(|cause| AgentFailed::Tmux {
+        pane: "rex".into(),
+        cause,
+    })?;
+    if !listed.status.success() {
+        return Err(AgentFailed::Tmux {
+            pane: "rex".into(),
+            cause: stderr(&listed),
+        });
+    }
+    let blocks = parse_rex_blocks(&String::from_utf8_lossy(&listed.stdout));
+    let own = std::env::var("REX_BLOCK").unwrap_or_default();
+    let own_window = blocks
+        .iter()
+        .find(|block| block.id == own)
+        .map(|block| block.window.clone())
+        .unwrap_or_default();
+    let (_, focused) = rex_focus(&session);
+    Ok(blocks
+        .into_iter()
+        .filter(|block| {
+            block.id != own
+                && block.creator == "com.superlogical.terminal"
+                && (own_window.is_empty() || block.window == own_window)
+        })
+        .filter_map(|block| {
+            let command = agent_from_rex_process(&session, &block.id)?;
+            let focused = block.id == focused;
+            Some(AgentOption {
+                pane: block.id,
+                command,
+                focused,
+            })
+        })
+        .collect())
 }
 
 fn rex_focus(session: &str) -> (String, String) {

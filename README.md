@@ -22,6 +22,18 @@ From source (Linux also needs `build-essential pkg-config libclang-dev libasound
 cargo install leaf-reader
 ```
 
+To install this fork before its release is available in Homebrew:
+
+```sh
+cargo install --git https://github.com/qintmb/leaf.git leaf-reader
+```
+
+To update the fork later:
+
+```sh
+cargo install --git https://github.com/qintmb/leaf.git --force leaf-reader
+```
+
 `leaf upgrade` updates in place (Homebrew installs are left to `brew upgrade`). Shell completions are in `completions/` (fish: `leaf.fish`, zsh: `_leaf`).
 
 ## Reading
@@ -128,7 +140,7 @@ leaf rex install
 
 Adds Leaf to Rex's command palette (`cmd+shift+p`): open documents, review diffs, browse PRs, pick an agent and control reading aloud. Remote sessions work too.
 
-**Open Browser** (or `leaf browser [url]`) opens a WebKit browser in a pane, macOS 13+. Its start page lists local dev servers. Press the pointer button (`shift+cmd+c`) to pick an element with [React Grab](https://github.com/aidenybai/react-grab) and ask your agent about it.
+**Open Browser** (or `leaf browser [url]`) opens a WebKit browser in a pane, macOS 13+. Its start page lists local dev servers. Press the pointer button (`shift+cmd+c`) to pick an element with [React Grab](https://github.com/aidenybai/react-grab) and ask an agent in the same Rex tab. When multiple agents share that tab, choose the target pane before sending.
 
 ### With Amber
 

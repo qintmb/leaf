@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.5
+
+- The Rex browser now scopes agent discovery to its own tab, detects agents behind Rex's login process, and lets you choose a target pane when several agents share the tab.
+
 ## 0.18.4
 
 - Rebind any view's keys in `config.toml`: the reader, its ink and bookmarks, the outline, the diff and its comments, overview and verdict, `leaf plan`, `leaf board` and `leaf pr`, each under its own `[keys.<view>]` table. Each line names an action and a key or a list of keys, such as `quit = ["q", "ctrl+q"]`. Actions left out keep their keys, an empty list unbinds one, and a new key given to one action is taken from the others. `?` and the hints at the bottom of each view show the keys as you set them. Text you type, such as comments, find and filters, keeps its own keys. The defaults are the keys leaf had before.
