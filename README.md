@@ -10,7 +10,16 @@ curl -fsSL https://leaf.dipxsy.app | sh
 
 Installs a prebuilt `leaf` to `~/.local/bin` for macOS 11+ or Linux (glibc 2.35+), x86_64 or arm64. The download is checked against its SHA-256. `LEAF_INSTALL_DIR` and `LEAF_VERSION` override the location and release. Linux needs the ALSA sound library (`libasound2t64` or `libasound2`).
 
-Homebrew:
+Fork `qintmb/leaf` with Rex integration:
+
+```sh
+cargo install --git https://github.com/qintmb/leaf.git --force leaf-reader
+leaf rex install
+```
+
+`leaf rex install` adds Leaf to Rex's command palette and reloads Rex. Run it from a local Rex pane. If Rex cannot find the Cargo binary, add `~/.cargo/bin` to `PATH` first.
+
+Homebrew (upstream release):
 
 ```sh
 brew install deepanshumishraa/tap/leaf
@@ -20,18 +29,6 @@ From source (Linux also needs `build-essential pkg-config libclang-dev libasound
 
 ```sh
 cargo install leaf-reader
-```
-
-To install this fork before its release is available in Homebrew:
-
-```sh
-cargo install --git https://github.com/qintmb/leaf.git leaf-reader
-```
-
-To update the fork later:
-
-```sh
-cargo install --git https://github.com/qintmb/leaf.git --force leaf-reader
 ```
 
 `leaf upgrade` updates in place (Homebrew installs are left to `brew upgrade`). Shell completions are in `completions/` (fish: `leaf.fish`, zsh: `_leaf`).
