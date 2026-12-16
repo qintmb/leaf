@@ -890,7 +890,7 @@ fn agent_in_process_json(text: &str, agents: &Agents<'_>) -> Option<String> {
 fn agent_in_proc(proc: &serde_json::Value, agents: &Agents<'_>) -> Option<String> {
     for key in ["script", "argv0", "invoked_path", "path", "name"] {
         if let Some(word) = proc.get(key).and_then(|word| word.as_str())
-            && let Some(name) = agents.name(word)
+            && let Some(name) = word.split_whitespace().find_map(|part| agents.name(part))
         {
             return Some(name.to_owned());
         }
@@ -1043,7 +1043,52 @@ fn agent_from_rex_process(session: &str, block: &str, agents: &Agents<'_>) -> Op
     if !output.status.success() {
         return None;
     }
-    agent_in_process_json(&String::from_utf8_lossy(&output.stdout), agents)
+    let text = String::from_utf8_lossy(&output.stdout);
+    agent_in_process_json(&text, agents).or_else(|| {
+        let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+        let roots = ["foreground", "child"]
+            .into_iter()
+            .filter_map(|key| value[key].get("pid").and_then(serde_json::Value::as_u64))
+            .collect::<Vec<_>>();
+        agent_in_descendants(&roots, agents)
+    })
+}
+
+/// Rex may report only login/shell for a block. Walk its local descendants to
+/// find an agent that the shell launched.
+fn agent_in_descendants(roots: &[u64], agents: &Agents<'_>) -> Option<String> {
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,args="])
+        .output()
+        .ok()?;
+    let processes = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse::<u64>().ok()?;
+            let ppid = fields.next()?.parse::<u64>().ok()?;
+            Some((pid, ppid, fields.collect::<Vec<_>>().join(" ")))
+        })
+        .collect::<Vec<_>>();
+    let mut parents = roots.to_vec();
+    while !parents.is_empty() {
+        let mut next = Vec::new();
+        for (pid, ppid, args) in &processes {
+            if !parents.contains(ppid) {
+                continue;
+            }
+            if let Some(command) = args
+                .split_whitespace()
+                .next()
+                .and_then(|word| agents.name(word))
+            {
+                return Some(command.to_owned());
+            }
+            next.push(*pid);
+        }
+        parents = next;
+    }
+    None
 }
 
 fn rex_focus(session: &str) -> (String, String) {
